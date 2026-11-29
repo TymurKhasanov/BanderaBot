@@ -25,8 +25,10 @@ from app.services.experience import (
 )
 from app.services.wiki_skills import (
     _is_skill_progression,
+    _is_valid_skills_cache,
     _parse_skill_level_rows,
     _parse_skill_requirements,
+    _parse_skills_page,
     skill_level_for_profession,
 )
 from app.scheduler.jobs import get_due_prime
@@ -187,6 +189,37 @@ class ExperienceTests(unittest.TestCase):
 
 
 class WikiSkillsTests(unittest.TestCase):
+    def test_parses_english_category_and_skill_from_class_page(self) -> None:
+        html = """
+        <div class="accordion-item">
+          <div class="accordion-header">
+            <div class="mr-auto">Magical</div>
+          </div>
+          <div class="accordion-body">
+            <a href="/lu4-gamma/skill/1011-heal/1">
+              <span class="item-name__content">
+                Heal
+                <span class="item-name__additional">Lv. 1</span>
+              </span>
+              <span class="skill_description">Restores HP.</span>
+            </a>
+          </div>
+        </div>
+        """
+
+        skills = _parse_skills_page(html)
+
+        self.assertIn("Magical", skills)
+        self.assertEqual(skills["Magical"][0]["name"], "Heal")
+        self.assertEqual(
+            skills["Magical"][0]["url"],
+            "https://mw2.wiki/lu4-gamma/skill/1011-heal/1",
+        )
+
+    def test_rejects_empty_or_non_english_skill_cache(self) -> None:
+        self.assertFalse(_is_valid_skills_cache({}))
+        self.assertFalse(_is_valid_skills_cache({"Магическое": []}))
+
     def test_parses_all_skill_levels_and_descriptions(self) -> None:
         html = """
         <div class="item_title">

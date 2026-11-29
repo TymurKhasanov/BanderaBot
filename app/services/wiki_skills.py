@@ -75,6 +75,26 @@ def _is_skill_progression(data: Any) -> bool:
     return True
 
 
+def _is_valid_skills_cache(data: Any) -> bool:
+    if not isinstance(data, dict) or not data:
+        return False
+
+    skill_count = 0
+    for category, skills in data.items():
+        if not isinstance(category, str) or not category.isascii():
+            return False
+        if not isinstance(skills, list):
+            return False
+        for skill in skills:
+            if not isinstance(skill, dict) or any(
+                not isinstance(skill.get(key), str)
+                for key in ("name", "slug", "level", "description", "url")
+            ):
+                return False
+            skill_count += 1
+    return skill_count > 0
+
+
 def _parse_skill_level_rows(
     soup: BeautifulSoup,
 ) -> tuple[str, list[tuple[int, str, str]]]:
@@ -151,6 +171,45 @@ def skill_level_for_profession(
         )
     ]
     return max(available, key=lambda level: level["level"], default=None)
+
+
+def _parse_skills_page(html: str) -> dict[str, list[dict[str, str]]]:
+    soup = BeautifulSoup(html, "html.parser")
+    result: dict[str, list[dict[str, str]]] = {}
+
+    for accordion in soup.select(".accordion-item"):
+        title = accordion.select_one(".accordion-header .mr-auto")
+        if title is None:
+            continue
+
+        category = title.get_text(strip=True)
+        result[category] = []
+        for link in accordion.select(".accordion-body a[href*='/skill/']"):
+            href = link.get("href")
+            if not isinstance(href, str):
+                continue
+
+            title_tag = link.select_one(".item-name__content")
+            name = title_tag.contents[0].strip() if title_tag and title_tag.contents else ""
+            level_tag = link.select_one(".item-name__additional")
+            description_tag = link.select_one(".skill_description")
+            result[category].append(
+                {
+                    "name": name,
+                    "slug": href.rstrip("/").split("/")[-2],
+                    "level": level_tag.get_text(strip=True) if level_tag else "",
+                    "description": (
+                        description_tag.get_text("\n", strip=True)
+                        if description_tag
+                        else ""
+                    ),
+                    "url": urljoin(BASE_URL, href),
+                }
+            )
+
+    if not _is_valid_skills_cache(result):
+        raise ValueError("Wiki class page returned no valid skills")
+    return result
 
 
 async def get_skill_progression(skill_url: str) -> SkillProgression:
@@ -238,56 +297,33 @@ async def get_skills(
     class_slug: str,
     force_refresh: bool = False,
 ) -> dict[str, list[dict[str, str]]]:
-    if class_slug in _skills_cache and not force_refresh:
-        return _skills_cache[class_slug]
+    cached = _skills_cache.get(class_slug)
+    if cached is not None and not force_refresh:
+        if _is_valid_skills_cache(cached):
+            return cached
+        _skills_cache.pop(class_slug, None)
 
     cache_file = CACHE_DIR / f"{class_slug}.json"
     if cache_file.exists() and not force_refresh:
         with cache_file.open("r", encoding="utf-8") as file:
             data: Any = json.load(file)
-        if isinstance(data, dict):
-            _skills_cache[class_slug] = data
-            return data
+        if _is_valid_skills_cache(data):
+            skills = cast(dict[str, list[dict[str, str]]], data)
+            _skills_cache[class_slug] = skills
+            return skills
 
     timeout = aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.get(f"{BASE_URL}/lu4/class/{class_slug}/all") as response:
+        page_url = f"{BASE_URL}/lu4/class/{class_slug}/all"
+        async with session.get(page_url) as response:
             response.raise_for_status()
             html = await response.text()
+        if await set_english_language(session, page_url, html):
+            async with session.get(page_url) as response:
+                response.raise_for_status()
+                html = await response.text()
 
-    soup = BeautifulSoup(html, "html.parser")
-    result: dict[str, list[dict[str, str]]] = {}
-
-    for accordion in soup.select(".accordion-item"):
-        title = accordion.select_one(".accordion-header .mr-auto")
-        if title is None:
-            continue
-
-        category = title.get_text(strip=True)
-        result[category] = []
-        for link in accordion.select(".accordion-body a[href*='/skill/']"):
-            href = link.get("href")
-            if not isinstance(href, str):
-                continue
-
-            title_tag = link.select_one(".item-name__content")
-            name = title_tag.contents[0].strip() if title_tag and title_tag.contents else ""
-            level_tag = link.select_one(".item-name__additional")
-            description_tag = link.select_one(".skill_description")
-            result[category].append(
-                {
-                    "name": name,
-                    "slug": href.rstrip("/").split("/")[-2],
-                    "level": level_tag.get_text(strip=True) if level_tag else "",
-                    "description": (
-                        description_tag.get_text("\n", strip=True)
-                        if description_tag
-                        else ""
-                    ),
-                    "url": f"{BASE_URL}{href}",
-                }
-            )
-
+    result = _parse_skills_page(html)
     with cache_file.open("w", encoding="utf-8") as file:
         json.dump(result, file, ensure_ascii=False, indent=2)
     _skills_cache[class_slug] = result
