@@ -1,7 +1,8 @@
 import unittest
 from decimal import Decimal
 from datetime import datetime
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
@@ -17,6 +18,7 @@ from app.handlers.dcp import (
     roster_detail_text,
     roster_list_text,
 )
+from app.handlers.auctions import auction_detail, auction_list, auctions_callback, pool_keyboard
 from app.services.prime import parse_prime_schedule
 from app.services.experience import (
     calculate_remaining_exp,
@@ -32,6 +34,134 @@ from app.services.wiki_skills import (
     skill_level_for_profession,
 )
 from app.scheduler.jobs import get_due_prime
+
+
+class AuctionPresentationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.auction = {
+            "id": "12345678-1234-1234-1234-123456789012",
+            "title": "AQ <test>",
+            "status": "OPEN",
+            "pool": "NORMAL",
+            "secondsLeft": 3660,
+            "lots": [
+                {"title": "Ring", "bidders": 1, "topBid": 100,
+                 "topBidderName": "Player", "topBidderRosterId": "r1"},
+                {"title": "Ring", "bidders": 0, "topBid": None},
+                {"title": "Unknown", "bidders": 1, "topBid": None},
+            ],
+        }
+
+    def test_pool_selection_and_open_auction_filter(self) -> None:
+        buttons = pool_keyboard().inline_keyboard
+        self.assertEqual([row[0].callback_data for row in buttons],
+                         ["auc:p:NORMAL:0", "auc:p:EPIC:0"])
+        items = [self.auction, {**self.auction, "pool": "EPIC"},
+                 {**self.auction, "status": "CLOSED"}]
+        text, keyboard = auction_list(items, "NORMAL", 0)
+        self.assertIn("Відкритих аукціонів: 1", text)
+        self.assertEqual(keyboard.inline_keyboard[0][0].callback_data,
+                         "auc:a:12345678-1234-1234-1234-123456789012:all:0")
+        self.assertIn("1 год 1 хв", keyboard.inline_keyboard[0][0].text)
+        text, _ = auction_list([], "EPIC", 0)
+        self.assertIn("відкритих аукціонів немає", text)
+
+    def test_details_show_bid_roster_time_and_distinct_duplicate_lots(self) -> None:
+        with patch("app.handlers.auctions.dcp_api.base_url", "https://example.com/api"):
+            text, keyboard = auction_detail(
+                self.auction, [{"id": "r1", "name": "Team & Co"}], "all", 0
+            )
+        self.assertIn("AQ &lt;test&gt;", text)
+        self.assertIn("1 год 1 хв", text)
+        self.assertEqual(text.count("<b>Ring</b>"), 2)
+        self.assertIn("Ставка: 100 DKP", text)
+        self.assertIn("Ростер: Team &amp; Co", text)
+        self.assertIn("Ставка: невідомо", text)
+        self.assertEqual(text.count("Ставок немає"), 1)
+        self.assertEqual(keyboard.inline_keyboard[1][0].url,
+                         "https://example.com/auctions/12345678-1234-1234-1234-123456789012")
+        for row in keyboard.inline_keyboard:
+            for button in row:
+                if button.callback_data:
+                    self.assertLessEqual(len(button.callback_data.encode()), 64)
+
+    def test_filter_and_pagination_clamp_after_lots_change(self) -> None:
+        self.auction["lots"] = [
+            {"title": f"Item {n}", "bidders": 0, "topBid": None}
+            for n in range(6)
+        ] + [{"title": "Bid", "bidders": 1, "topBid": 10}]
+        with patch("app.handlers.auctions.dcp_api.base_url", "https://example.com/api"):
+            text, keyboard = auction_detail(self.auction, [], "empty", 99)
+        self.assertIn("Лоти: 6 · сторінка 2/2", text)
+        self.assertIn("Item 5", text)
+        self.assertNotIn("<b>Bid</b>", text)
+        self.assertEqual(keyboard.inline_keyboard[1][0].callback_data,
+                         "auc:a:12345678-1234-1234-1234-123456789012:empty:0")
+
+
+class AuctionCallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pool_callback_fetches_and_displays_only_selected_pool(self) -> None:
+        callback = SimpleNamespace(
+            data="auc:p:EPIC:0",
+            message=SimpleNamespace(edit_text=AsyncMock()),
+            answer=AsyncMock(),
+        )
+        data = [{"id": "1", "title": "Epic", "pool": "EPIC", "status": "OPEN", "lots": []},
+                {"id": "2", "title": "Normal", "pool": "NORMAL", "status": "OPEN", "lots": []}]
+        with patch("app.handlers.auctions.dcp_api.get_auctions", new=AsyncMock(return_value=data)):
+            await auctions_callback(callback)
+        text = callback.message.edit_text.await_args.args[0]
+        keyboard = callback.message.edit_text.await_args.kwargs["reply_markup"]
+        self.assertIn("Епічний пул", text)
+        self.assertIn("Epic", keyboard.inline_keyboard[0][0].text)
+        self.assertNotIn("Normal", str(keyboard))
+        callback.answer.assert_awaited_once()
+
+    async def test_auction_callback_opens_lots_with_selected_filter(self) -> None:
+        callback = SimpleNamespace(
+            data="auc:a:1:empty:0",
+            message=SimpleNamespace(edit_text=AsyncMock()),
+            answer=AsyncMock(),
+        )
+        data = [{
+            "id": "1", "title": "Core", "pool": "EPIC", "status": "OPEN",
+            "lots": [{"title": "Free", "bidders": 0, "topBid": None},
+                     {"title": "Bid", "bidders": 1, "topBid": 10}],
+        }]
+        with patch("app.handlers.auctions.dcp_api.get_auctions", new=AsyncMock(return_value=data)), \
+             patch("app.handlers.auctions.dcp_api.get_rosters", new=AsyncMock(return_value=[])), \
+             patch("app.handlers.auctions.dcp_api.base_url", "https://example.com/api"):
+            await auctions_callback(callback)
+        text = callback.message.edit_text.await_args.args[0]
+        self.assertIn("Епічний пул", text)
+        self.assertIn("Free", text)
+        self.assertNotIn("<b>Bid</b>", text)
+        callback.answer.assert_awaited_once()
+
+    async def test_closed_auction_is_not_displayed(self) -> None:
+        callback = SimpleNamespace(
+            data="auc:a:1:all:0",
+            message=SimpleNamespace(edit_text=AsyncMock()),
+            answer=AsyncMock(),
+        )
+        with patch("app.handlers.auctions.dcp_api.get_auctions",
+                   new=AsyncMock(return_value=[{"id": "1", "status": "CLOSED"}])):
+            await auctions_callback(callback)
+        callback.message.edit_text.assert_not_awaited()
+        self.assertTrue(callback.answer.await_args.kwargs["show_alert"])
+
+    async def test_api_failure_is_reported(self) -> None:
+        callback = SimpleNamespace(
+            data="auc:p:NORMAL:0",
+            message=SimpleNamespace(edit_text=AsyncMock()),
+            answer=AsyncMock(),
+        )
+        with patch("app.handlers.auctions.dcp_api.get_auctions",
+                   new=AsyncMock(side_effect=RuntimeError("unavailable"))), \
+             self.assertLogs("banderabot", level="ERROR"):
+            await auctions_callback(callback)
+        callback.message.edit_text.assert_not_awaited()
+        self.assertIn("недоступний", callback.answer.await_args.args[0])
 
 
 class PrimeScheduleTests(unittest.TestCase):
