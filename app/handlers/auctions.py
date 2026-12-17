@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from html import escape
 from typing import Any
@@ -5,11 +6,19 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputMediaPhoto,
+    Message,
+)
 
-from app.handlers.dcp import balance_value
 from app.keyboards.dcp_rosters import callback_data
+from app.services.auction_image import render_pool_image, time_left
 from app.services.dcp_api import dcp_api
+from app.utils.formatting import balance_value
 
 
 router = Router()
@@ -21,7 +30,7 @@ PAGE_SIZE = 5
 
 def pool_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=label, callback_data=f"auc:p:{pool}:0")]
+        [InlineKeyboardButton(text=label, callback_data=f"auc:i:{pool}:all:0")]
         for pool, label in POOLS.items()
     ])
 
@@ -39,17 +48,6 @@ def page_buttons(prefix: str, page: int, pages: int) -> list[InlineKeyboardButto
     if page + 1 < pages:
         buttons.append(InlineKeyboardButton(text="➡️", callback_data=f"{prefix}:{page + 1}"))
     return buttons
-
-
-def time_left(auction: dict[str, Any]) -> str | None:
-    seconds = auction.get("secondsLeft")
-    if not isinstance(seconds, (int, float)):
-        return None
-    seconds = max(0, int(seconds))
-    if seconds < 60:
-        return f"{seconds} с"
-    minutes = seconds // 60
-    return f"{minutes // 60} год {minutes % 60} хв"
 
 
 def auction_list(
@@ -155,6 +153,68 @@ def auction_detail(
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
+def image_keyboard(pool: str, lot_filter: str, page: int, pages: int) -> InlineKeyboardMarkup:
+    keyboard = [[
+        InlineKeyboardButton(
+            text=("✓ " if lot_filter == "all" else "") + "Усі",
+            callback_data=f"auc:i:{pool}:all:0",
+        ),
+        InlineKeyboardButton(
+            text=("✓ " if lot_filter == "empty" else "") + "Без ставок",
+            callback_data=f"auc:i:{pool}:empty:0",
+        ),
+    ]]
+    navigation = page_buttons(f"auc:i:{pool}:{lot_filter}", page, pages)
+    if navigation:
+        keyboard.append(navigation)
+    other_pool = "EPIC" if pool == "NORMAL" else "NORMAL"
+    keyboard.extend([
+        [InlineKeyboardButton(text="📋 Аукціони та посилання", callback_data=f"auc:p:{pool}:0")],
+        [
+            InlineKeyboardButton(text="🔄 Оновити", callback_data=f"auc:i:{pool}:{lot_filter}:{page}"),
+            InlineKeyboardButton(text=POOLS[other_pool], callback_data=f"auc:i:{other_pool}:all:0"),
+        ],
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=keyboard)
+
+
+async def show_pool_image(callback: CallbackQuery, parts: list[str]) -> None:
+    if (
+        callback.message is None
+        or len(parts) != 5
+        or parts[2] not in POOLS
+        or parts[3] not in {"all", "empty"}
+        or not parts[4].isdigit()
+    ):
+        await callback.answer("Некоректний запит.", show_alert=True)
+        return
+    pool, lot_filter = parts[2], parts[3]
+    try:
+        items = await dcp_api.get_auctions()
+        rosters = await dcp_api.get_rosters()
+        image, page, pages = await asyncio.to_thread(
+            render_pool_image, items, rosters, pool, lot_filter, int(parts[4])
+        )
+    except Exception:
+        logger.exception("Failed to render DCP auction image")
+        await callback.answer("❌ Не вдалося створити зображення лотів.", show_alert=True)
+        return
+    photo = BufferedInputFile(image, filename="auctions.png")
+    keyboard = image_keyboard(pool, lot_filter, page, pages)
+    caption = f"🏷️ {POOLS[pool]} · сторінка {page + 1}/{pages}"
+    try:
+        if callback.message.photo:
+            await callback.message.edit_media(
+                InputMediaPhoto(media=photo, caption=caption), reply_markup=keyboard
+            )
+        else:
+            await callback.message.answer_photo(photo, caption=caption, reply_markup=keyboard)
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise
+    await callback.answer()
+
+
 @router.message(F.text == "🏷️ Лоти")
 async def auctions(message: Message) -> None:
     await message.answer("🏷️ <b>Оберіть пул</b>", reply_markup=pool_keyboard())
@@ -167,6 +227,9 @@ async def auctions_callback(callback: CallbackQuery) -> None:
         return
 
     parts = callback.data.split(":")
+    if len(parts) > 1 and parts[1] == "i":
+        await show_pool_image(callback, parts)
+        return
     if parts == ["auc", "menu"]:
         text, keyboard = "🏷️ <b>Оберіть пул</b>", pool_keyboard()
     else:
@@ -196,7 +259,10 @@ async def auctions_callback(callback: CallbackQuery) -> None:
             return
 
     try:
-        await callback.message.edit_text(text, reply_markup=keyboard)
+        if callback.message.photo:
+            await callback.message.answer(text, reply_markup=keyboard)
+        else:
+            await callback.message.edit_text(text, reply_markup=keyboard)
     except TelegramBadRequest as exc:
         if "message is not modified" not in str(exc).lower():
             raise

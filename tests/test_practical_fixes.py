@@ -1,12 +1,16 @@
 import unittest
+import subprocess
+import sys
 from decimal import Decimal
 from datetime import datetime
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
 from aiogram.types import InlineKeyboardButton
+from PIL import Image
 
 from app.keyboards.dcp_rosters import rosters_keyboard
 from app.keyboards.skills import (
@@ -19,6 +23,7 @@ from app.handlers.dcp import (
     roster_list_text,
 )
 from app.handlers.auctions import auction_detail, auction_list, auctions_callback, pool_keyboard
+from app.services.auction_image import _font, image_lots, render_pool_image
 from app.services.prime import parse_prime_schedule
 from app.services.experience import (
     calculate_remaining_exp,
@@ -55,7 +60,7 @@ class AuctionPresentationTests(unittest.TestCase):
     def test_pool_selection_and_open_auction_filter(self) -> None:
         buttons = pool_keyboard().inline_keyboard
         self.assertEqual([row[0].callback_data for row in buttons],
-                         ["auc:p:NORMAL:0", "auc:p:EPIC:0"])
+                         ["auc:i:NORMAL:all:0", "auc:i:EPIC:all:0"])
         items = [self.auction, {**self.auction, "pool": "EPIC"},
                  {**self.auction, "status": "CLOSED"}]
         text, keyboard = auction_list(items, "NORMAL", 0)
@@ -103,7 +108,7 @@ class AuctionCallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_pool_callback_fetches_and_displays_only_selected_pool(self) -> None:
         callback = SimpleNamespace(
             data="auc:p:EPIC:0",
-            message=SimpleNamespace(edit_text=AsyncMock()),
+            message=SimpleNamespace(edit_text=AsyncMock(), photo=None),
             answer=AsyncMock(),
         )
         data = [{"id": "1", "title": "Epic", "pool": "EPIC", "status": "OPEN", "lots": []},
@@ -120,7 +125,7 @@ class AuctionCallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_auction_callback_opens_lots_with_selected_filter(self) -> None:
         callback = SimpleNamespace(
             data="auc:a:1:empty:0",
-            message=SimpleNamespace(edit_text=AsyncMock()),
+            message=SimpleNamespace(edit_text=AsyncMock(), photo=None),
             answer=AsyncMock(),
         )
         data = [{
@@ -162,6 +167,72 @@ class AuctionCallbackTests(unittest.IsolatedAsyncioTestCase):
             await auctions_callback(callback)
         callback.message.edit_text.assert_not_awaited()
         self.assertIn("недоступний", callback.answer.await_args.args[0])
+
+
+class AuctionImageTests(unittest.TestCase):
+    def test_renderer_imports_without_initializing_handlers(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-c", "from app.services.auction_image import render_pool_image"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_pool_and_filter_preserve_lots_from_distinct_auctions(self) -> None:
+        lot = {"title": "Ring", "bidders": 0, "topBid": None}
+        auctions = [
+            {"id": "1", "status": "OPEN", "pool": "NORMAL", "lots": [lot, lot]},
+            {"id": "2", "status": "OPEN", "pool": "NORMAL", "lots": [lot]},
+            {"id": "3", "status": "OPEN", "pool": "EPIC", "lots": [lot]},
+            {"id": "4", "status": "CLOSED", "pool": "NORMAL", "lots": [lot]},
+        ]
+        result = image_lots(auctions, "NORMAL", "empty")
+        self.assertEqual([auction["id"] for auction, _ in result], ["1", "1", "2"])
+
+    def test_render_uses_cyrillic_font_and_paginates_without_losing_lots(self) -> None:
+        font = _font(20)
+        glyphs = {bytes(font.getmask(char)) for char in "Діїє"}
+        self.assertEqual(len(glyphs), 4)
+        auction = {
+            "title": "Аукціон", "status": "OPEN", "pool": "EPIC", "secondsLeft": 90,
+            "lots": [{"title": f"Лот {i}", "bidders": 0, "topBid": None}
+                     for i in range(25)],
+        }
+        data, page, pages = render_pool_image([auction], [], "EPIC", "all", 99)
+        self.assertEqual((page, pages), (1, 2))
+        with Image.open(BytesIO(data)) as image:
+            self.assertEqual(image.format, "PNG")
+            self.assertLessEqual(sum(image.size), 10000)
+        self.assertEqual(len(image_lots([auction], "EPIC", "all")), 25)
+
+    def test_empty_pool_still_renders_image(self) -> None:
+        data, page, pages = render_pool_image([], [], "NORMAL", "all", 0)
+        self.assertEqual((page, pages), (0, 1))
+        with Image.open(BytesIO(data)) as image:
+            self.assertEqual(image.format, "PNG")
+
+
+class AuctionImageCallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pool_button_sends_image_and_photo_refresh_edits_it(self) -> None:
+        message = SimpleNamespace(photo=None, answer_photo=AsyncMock(), edit_media=AsyncMock())
+        callback = SimpleNamespace(data="auc:i:NORMAL:all:0", message=message, answer=AsyncMock())
+        with patch("app.handlers.auctions.dcp_api.get_auctions", new=AsyncMock(return_value=[])), \
+             patch("app.handlers.auctions.dcp_api.get_rosters", new=AsyncMock(return_value=[])), \
+             patch("app.handlers.auctions.render_pool_image", return_value=(b"png", 0, 1)):
+            await auctions_callback(callback)
+            message.answer_photo.assert_awaited_once()
+            message.photo = [object()]
+            await auctions_callback(callback)
+            message.edit_media.assert_awaited_once()
+
+    async def test_text_navigation_from_image_sends_new_text_message(self) -> None:
+        message = SimpleNamespace(photo=[object()], answer=AsyncMock(), edit_text=AsyncMock())
+        callback = SimpleNamespace(data="auc:p:EPIC:0", message=message, answer=AsyncMock())
+        with patch("app.handlers.auctions.dcp_api.get_auctions", new=AsyncMock(return_value=[])):
+            await auctions_callback(callback)
+        message.answer.assert_awaited_once()
+        message.edit_text.assert_not_awaited()
 
 
 class PrimeScheduleTests(unittest.TestCase):

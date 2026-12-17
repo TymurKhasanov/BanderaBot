@@ -13,6 +13,7 @@ from app.keyboards.dcp_rosters import (
 )
 from app.keyboards.main import main_keyboard
 from app.services.dcp_api import dcp_api
+from app.utils.formatting import balance_value
 
 
 router = Router()
@@ -92,16 +93,6 @@ ROLE_GROUPS = {
     },
     "❤️ Хіл": {"BISHOP", "CARDINAL"},
 }
-
-
-def balance_value(value: object) -> str:
-    if value is None:
-        return "0"
-    if isinstance(value, float) and value.is_integer():
-        return f"{int(value):,}".replace(",", " ")
-    if isinstance(value, int):
-        return f"{value:,}".replace(",", " ")
-    return escape(str(value))
 
 
 def average_level(members: list[dict[str, Any]]) -> str:
