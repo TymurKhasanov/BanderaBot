@@ -3,6 +3,13 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from app.services.wiki_skills import SkillLevel, SkillRequirement
 
 
+def sets_skills_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🛡 Sets", callback_data="sets")],
+        [InlineKeyboardButton(text="⚔️ Skills", callback_data="skills")],
+    ])
+
+
 def races_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -11,6 +18,7 @@ def races_keyboard() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="🌑 Dark Elf", callback_data="race:dark_elf")],
             [InlineKeyboardButton(text="💪 Orc", callback_data="race:orc")],
             [InlineKeyboardButton(text="🔨 Dwarf", callback_data="race:dwarf")],
+            [InlineKeyboardButton(text="⬅️ Back", callback_data="sets_skills")],
         ]
     )
 

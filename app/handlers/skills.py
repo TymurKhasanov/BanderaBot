@@ -8,6 +8,7 @@ from app.keyboards.skills import (
     categories_keyboard,
     professions_keyboard,
     races_keyboard,
+    sets_skills_keyboard,
     skill_image_keyboard,
     skill_keyboard,
     skill_level_keyboard,
@@ -45,6 +46,26 @@ RACE_TITLES = {
 }
 
 
+@router.message(F.text == "⚔️ Sets / Skills")
+async def sets_skills_menu(message: Message):
+    await message.answer(
+        "⚔️ <b>Sets / Skills</b>\n\nChoose a section:",
+        reply_markup=sets_skills_keyboard(),
+    )
+
+
+@router.callback_query(F.data == "sets_skills")
+async def sets_skills_back(callback: CallbackQuery):
+    if callback.message is None:
+        await callback.answer("Message unavailable.", show_alert=True)
+        return
+    await callback.message.edit_text(
+        "⚔️ <b>Sets / Skills</b>\n\nChoose a section:",
+        reply_markup=sets_skills_keyboard(),
+    )
+    await callback.answer()
+
+
 @router.message(F.text == "⚔️ Skills")
 async def skills_menu(message: Message):
     await message.answer(
@@ -55,10 +76,13 @@ async def skills_menu(message: Message):
 
 @router.callback_query(F.data == "skills")
 async def skills_back(callback: CallbackQuery):
-    await callback.message.edit_text(
-        "⚔️ <b>Choose a race</b>",
-        reply_markup=races_keyboard(),
-    )
+    if callback.message is None:
+        await callback.answer("Message unavailable.", show_alert=True)
+        return
+    if callback.message.photo:
+        await callback.message.answer("⚔️ <b>Choose a race</b>", reply_markup=races_keyboard())
+    else:
+        await callback.message.edit_text("⚔️ <b>Choose a race</b>", reply_markup=races_keyboard())
     await callback.answer()
 
 

@@ -8,7 +8,7 @@ main_keyboard = ReplyKeyboardMarkup(
             KeyboardButton(text="👹 Епіки"),
         ],
         [
-            KeyboardButton(text="⚔️ Skills"),
+            KeyboardButton(text="⚔️ Sets / Skills"),
             KeyboardButton(text="📈 EXP"),
         ],
         [

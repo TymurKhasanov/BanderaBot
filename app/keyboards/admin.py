@@ -7,7 +7,7 @@ admin_main_keyboard = ReplyKeyboardMarkup(
             KeyboardButton(text="⚙️ Налаштування"),
         ],
         [
-            KeyboardButton(text="⚔️ Skills"),
+            KeyboardButton(text="⚔️ Sets / Skills"),
         ],
     ],
     resize_keyboard=True,

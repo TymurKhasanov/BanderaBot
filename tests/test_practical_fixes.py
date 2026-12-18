@@ -17,7 +17,11 @@ from app.keyboards.skills import (
     skill_image_keyboard,
     skill_profession_levels_keyboard,
     skill_professions_keyboard,
+    sets_skills_keyboard,
 )
+from app.keyboards.sets import sets_list_keyboard
+from app.keyboards.main import main_keyboard
+from app.keyboards.admin import admin_main_keyboard
 from app.handlers.dcp import (
     filtered_rosters,
     roster_detail_text,
@@ -28,9 +32,13 @@ from app.services.auction_image import _font, image_lots, render_pool_image
 from app.services.skill_image import render_skill_image
 from app.handlers.skills import (
     category_selected,
+    sets_skills_menu,
     skill_image_selected,
     skill_selected,
+    skills_back,
 )
+from app.handlers.sets import set_details_text, set_selected, sets_grades, sets_list
+from app.services.armor_sets import parse_armor_sets
 from app.services.prime import parse_prime_schedule
 from app.services.experience import (
     calculate_remaining_exp,
@@ -771,6 +779,104 @@ class SkillImageCallbackTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.handlers.skills.get_skills", new=AsyncMock(return_value={"Magical": []})):
             await category_selected(callback)
         message.answer.assert_awaited_once()
+        message.edit_text.assert_not_awaited()
+
+
+class ArmorSetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.payload = {
+            "ok": True,
+            "rows": [{
+                "id": "13",
+                "name": "Chain <Mail>",
+                "grade": "C",
+                "effects": [
+                    {"name": "Armor & Set", "descriptionEn": "DEX +2\nP. Def. +6%."},
+                    {"name": "Shield", "descriptionEn": "Max HP +200."},
+                ],
+            }],
+        }
+
+    def test_parser_keeps_armor_and_shield_effects(self) -> None:
+        item = parse_armor_sets(self.payload)[0]
+        text = set_details_text(item)
+        self.assertIn("Chain &lt;Mail&gt;", text)
+        self.assertIn("Armor &amp; Set", text)
+        self.assertIn("DEX +2\nP. Def. +6%.", text)
+        self.assertIn("Shield", text)
+        self.assertIn("Max HP +200.", text)
+
+    def test_invalid_or_duplicate_sets_fail_explicitly(self) -> None:
+        self.payload["rows"][0]["effects"][0]["descriptionEn"] = ""
+        with self.assertRaises(ValueError):
+            parse_armor_sets(self.payload)
+        self.payload["rows"][0]["effects"][0]["descriptionEn"] = "Valid"
+        self.payload["rows"].append(self.payload["rows"][0])
+        with self.assertRaises(ValueError):
+            parse_armor_sets(self.payload)
+
+    def test_menu_links_and_paginated_sets(self) -> None:
+        for keyboard in (main_keyboard, admin_main_keyboard):
+            self.assertTrue(any(button.text == "⚔️ Sets / Skills"
+                                for row in keyboard.keyboard for button in row))
+        menu = sets_skills_keyboard()
+        self.assertEqual([row[0].callback_data for row in menu.inline_keyboard],
+                         ["sets", "skills"])
+        item = parse_armor_sets(self.payload)[0]
+        items = [{**item, "id": str(i), "name": f"Set {i:02}"} for i in range(10)]
+        keyboard, page, pages = sets_list_keyboard(items, "C", 1)
+        self.assertEqual((page, pages), (1, 2))
+        self.assertEqual(keyboard.inline_keyboard[0][0].callback_data, "sets:s:C:1:8")
+        self.assertEqual(keyboard.inline_keyboard[-2][0].callback_data, "sets:g:C:0")
+        self.assertEqual(keyboard.inline_keyboard[-1][0].callback_data, "sets")
+
+
+class ArmorSetCallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_main_menu_opens_both_sections_and_skills_remains_available(self) -> None:
+        message = SimpleNamespace(answer=AsyncMock(), edit_text=AsyncMock(), photo=None)
+        await sets_skills_menu(message)
+        menu = message.answer.await_args.kwargs["reply_markup"]
+        self.assertEqual([row[0].callback_data for row in menu.inline_keyboard],
+                         ["sets", "skills"])
+        callback = SimpleNamespace(message=message, answer=AsyncMock())
+        await skills_back(callback)
+        self.assertIn("Choose a race", message.edit_text.await_args.args[0])
+
+    async def test_sets_section_displays_catalog_grades(self) -> None:
+        items = [
+            {"id": "1", "name": "First", "grade": "C",
+             "effects": [{"name": "Bonus", "description": "DEX +2"}]},
+            {"id": "2", "name": "Second", "grade": "A",
+             "effects": [{"name": "Bonus", "description": "CON +2"}]},
+        ]
+        message = SimpleNamespace(edit_text=AsyncMock())
+        callback = SimpleNamespace(message=message, answer=AsyncMock())
+        with patch("app.handlers.sets.get_armor_sets", new=AsyncMock(return_value=items)):
+            await sets_grades(callback)
+        keyboard = message.edit_text.await_args.kwargs["reply_markup"]
+        self.assertEqual([row[0].callback_data for row in keyboard.inline_keyboard],
+                         ["sets:g:A:0", "sets:g:C:0", "sets_skills"])
+
+    async def test_set_detail_and_back_to_same_page(self) -> None:
+        item = {"id": "13", "name": "Chain Mail", "grade": "C",
+                "effects": [{"name": "Shield", "description": "Max HP +200."}]}
+        message = SimpleNamespace(edit_text=AsyncMock())
+        callback = SimpleNamespace(data="sets:s:C:1:13", message=message, answer=AsyncMock())
+        with patch("app.handlers.sets.get_armor_sets", new=AsyncMock(return_value=[item])):
+            await set_selected(callback)
+        text = message.edit_text.await_args.args[0]
+        keyboard = message.edit_text.await_args.kwargs["reply_markup"]
+        self.assertIn("Max HP +200.", text)
+        self.assertEqual(keyboard.inline_keyboard[0][0].callback_data, "sets:g:C:1")
+        callback.answer.assert_awaited_once()
+
+    async def test_unavailable_catalog_is_reported(self) -> None:
+        message = SimpleNamespace(edit_text=AsyncMock())
+        callback = SimpleNamespace(data="sets:g:C:0", message=message, answer=AsyncMock())
+        with patch("app.handlers.sets.get_armor_sets", new=AsyncMock(side_effect=RuntimeError())), \
+             self.assertLogs("banderabot", level="ERROR"):
+            await sets_list(callback)
+        self.assertTrue(callback.answer.await_args.kwargs["show_alert"])
         message.edit_text.assert_not_awaited()
 
 
