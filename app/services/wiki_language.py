@@ -1,3 +1,5 @@
+from urllib.parse import urlsplit, urlunsplit
+
 import aiohttp
 from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
@@ -34,23 +36,17 @@ async def set_english_language(
 
 
 def _browser_page_url(page_url: str) -> str:
-    page_url = page_url.replace(
-        "https://mw2.wiki/lu4-gamma/",
-        "https://masterwork.wiki/lu4-b-w-c/",
-    )
-    page_url = page_url.replace(
-        "https://mw2.wiki/lu4/",
-        "https://masterwork.wiki/lu4-b-w-c/",
-    )
-    page_url = page_url.replace(
-        "https://masterwork.wiki/lu4-gamma/",
-        "https://masterwork.wiki/lu4-b-w-c/",
-    )
-    page_url = page_url.replace(
-        "https://masterwork.wiki/lu4/",
-        "https://masterwork.wiki/lu4-b-w-c/",
-    )
-    return page_url
+    parsed_url = urlsplit(page_url)
+    if parsed_url.netloc == "mw2.wiki":
+        parsed_url = parsed_url._replace(netloc=urlsplit(BROWSER_BASE_URL).netloc)
+
+    path = parsed_url.path
+    for prefix in ("/lu4-gamma/", "/lu4/"):
+        if path.startswith(prefix):
+            path = f"/lu4-b-w-c/{path[len(prefix):]}"
+            break
+
+    return urlunsplit(parsed_url._replace(path=path))
 
 
 async def load_page_with_browser(

@@ -39,6 +39,7 @@ from app.services.wiki_skills import (
     skill_level_for_profession,
 )
 from app.services.wiki_classes import FALLBACK_CLASSES
+from app.services.wiki_language import _browser_page_url
 from app.scheduler.jobs import get_due_prime
 
 
@@ -391,6 +392,20 @@ class ExperienceTests(unittest.TestCase):
 
 
 class WikiSkillsTests(unittest.TestCase):
+    def test_browser_skill_url_uses_current_wiki_host_and_server_path(self) -> None:
+        self.assertEqual(
+            _browser_page_url(
+                "https://mw2.wiki/lu4-b-w-c/skill/16-mortal-blow/1"
+            ),
+            "https://masterwork.wiki/lu4-b-w-c/skill/16-mortal-blow/1",
+        )
+        self.assertEqual(
+            _browser_page_url(
+                "https://mw2.wiki/lu4/skill/16-mortal-blow/1"
+            ),
+            "https://masterwork.wiki/lu4-b-w-c/skill/16-mortal-blow/1",
+        )
+
     def test_fallback_professions_cover_cached_skill_classes(self) -> None:
         slugs = [
             class_data["slug"]
