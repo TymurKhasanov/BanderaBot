@@ -503,6 +503,27 @@ class WikiSkillsTests(unittest.TestCase):
             ],
         )
 
+    def test_parses_single_level_skill_without_level_table(self) -> None:
+        html = """
+        <div class="item_part">
+          <div class="item_head">
+            <div class="item_title"><span class="item-name__content">
+              Death Shot <span class="item-name__additional">Lv. 1</span>
+            </span></div>
+          </div>
+          <div class="stat_line">Power: 11440.<br>Ignores Shield Defence.</div>
+        </div>
+        """
+        url = "https://mw2.wiki/lu4-b-w-c/skill/990-death-shot/1"
+        name, levels = _parse_skill_level_rows(BeautifulSoup(html, "html.parser"), url)
+        self.assertEqual(name, "Death Shot")
+        self.assertEqual(levels, [(1, "Power: 11440. Ignores Shield Defence.", url)])
+
+    def test_missing_table_and_description_is_not_a_valid_single_level_skill(self) -> None:
+        html = '<div class="item_title"><span class="item-name__content">Test</span></div>'
+        with self.assertRaises(ValueError):
+            _parse_skill_level_rows(BeautifulSoup(html, "html.parser"), "https://mw2.wiki/skill/1")
+
     def test_parses_profession_and_character_level_requirement(self) -> None:
         html = """
         <div id="result-stats">

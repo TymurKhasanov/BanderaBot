@@ -29,10 +29,10 @@ async def get_skill_card(skill_url: str) -> tuple[str, list[tuple[int, str, str]
     if skill_url in _cards:
         return _cards[skill_url]
 
-    html = await load_page_with_browser(skill_url, "#levels", timeout_ms=45_000)
+    html = await load_page_with_browser(skill_url, ".item_title", timeout_ms=45_000)
     soup = BeautifulSoup(html, "html.parser")
-    name, levels = _parse_skill_level_rows(soup)
-    icon = soup.select_one("#levels .skill_table .flex-row .item-icon img")
+    name, levels = _parse_skill_level_rows(soup, skill_url)
+    icon = soup.select_one(".item_head .item-icon img")
     src = icon.get("src") if icon else None
     if not isinstance(src, str):
         raise ValueError("Wiki skill page has no skill icon")

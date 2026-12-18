@@ -99,6 +99,7 @@ def _is_valid_skills_cache(data: Any) -> bool:
 
 def _parse_skill_level_rows(
     soup: BeautifulSoup,
+    skill_url: str | None = None,
 ) -> tuple[str, list[tuple[int, str, str]]]:
     title = soup.select_one(".item_title .item-name__content")
     name = next(title.stripped_strings, "") if title else ""
@@ -115,6 +116,17 @@ def _parse_skill_level_rows(
 
         description = re.sub(r"\s+", " ", cells[1].get_text(" ", strip=True))
         rows.append((int(level_match.group()), description, urljoin(BASE_URL, href)))
+
+    if not rows and soup.select_one("#levels") is None and skill_url:
+        level_tag = title.select_one(".item-name__additional") if title else None
+        level_match = re.search(r"\d+", level_tag.get_text(strip=True)) if level_tag else None
+        description_tag = soup.select_one(".item_part > .stat_line")
+        description = (
+            re.sub(r"\s+", " ", description_tag.get_text(" ", strip=True))
+            if description_tag else ""
+        )
+        if level_match and description:
+            rows.append((int(level_match.group()), description, skill_url))
 
     if not name or not rows:
         raise ValueError("Wiki skill page has no name or level table")
@@ -245,11 +257,11 @@ async def get_skill_progression(skill_url: str) -> SkillProgression:
 
         first_page = await load_page_with_browser(
             skill_url,
-            "#levels",
+            ".item_title",
             timeout_ms=45_000,
         )
         name, level_rows = _parse_skill_level_rows(
-            BeautifulSoup(first_page, "html.parser")
+            BeautifulSoup(first_page, "html.parser"), skill_url
         )
         level_urls = [
             url
