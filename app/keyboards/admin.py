@@ -6,6 +6,9 @@ admin_main_keyboard = ReplyKeyboardMarkup(
         [
             KeyboardButton(text="⚙️ Налаштування"),
         ],
+        [
+            KeyboardButton(text="⚔️ Skills"),
+        ],
     ],
     resize_keyboard=True,
     input_field_placeholder="Оберіть дію...",

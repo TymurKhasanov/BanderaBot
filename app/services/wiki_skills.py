@@ -5,10 +5,12 @@ from pathlib import Path
 from typing import Any, TypedDict, cast
 from urllib.parse import urljoin, urlsplit
 
-import aiohttp
 from bs4 import BeautifulSoup
 
-from app.services.wiki_language import set_english_language
+from app.services.wiki_language import (
+    load_page_with_browser,
+    load_pages_with_browser,
+)
 
 
 BASE_URL = "https://mw2.wiki"
@@ -241,45 +243,36 @@ async def get_skill_progression(skill_url: str) -> SkillProgression:
                 _skill_progression_cache[skill_slug] = progression
                 return progression
 
-        timeout = aiohttp.ClientTimeout(total=30)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(skill_url) as response:
-                response.raise_for_status()
-                first_page = await response.text()
-            if await set_english_language(session, skill_url, first_page):
-                async with session.get(skill_url) as response:
-                    response.raise_for_status()
-                    first_page = await response.text()
+        first_page = await load_page_with_browser(
+            skill_url,
+            "#levels",
+            timeout_ms=45_000,
+        )
+        name, level_rows = _parse_skill_level_rows(
+            BeautifulSoup(first_page, "html.parser")
+        )
+        level_urls = [
+            url
+            for level, description, url in level_rows
+            if level != requested_level
+        ]
+        level_pages = await load_pages_with_browser(
+            level_urls,
+            "#result-stats",
+            timeout_ms=45_000,
+        )
+        page_by_url = dict(zip(level_urls, level_pages))
 
-            name, level_rows = _parse_skill_level_rows(
-                BeautifulSoup(first_page, "html.parser")
-            )
-            semaphore = asyncio.Semaphore(4)
-
-            async def load_level(
-                level: int,
-                description: str,
-                url: str,
-            ) -> SkillLevel:
-                if level == requested_level:
-                    html = first_page
-                else:
-                    async with semaphore:
-                        async with session.get(url) as response:
-                            response.raise_for_status()
-                            html = await response.text()
-                return {
+        levels: list[SkillLevel] = []
+        for level, description, url in level_rows:
+            html = first_page if level == requested_level else page_by_url[url]
+            levels.append(
+                {
                     "level": level,
                     "description": description,
                     "url": url,
                     "requirements": _parse_skill_requirements(html),
                 }
-
-            levels = await asyncio.gather(
-                *(
-                    load_level(level, description, url)
-                    for level, description, url in level_rows
-                )
             )
 
         progression: SkillProgression = {
@@ -312,16 +305,11 @@ async def get_skills(
             _skills_cache[class_slug] = skills
             return skills
 
-    timeout = aiohttp.ClientTimeout(total=20)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        page_url = f"{BASE_URL}/lu4/class/{class_slug}/all"
-        async with session.get(page_url) as response:
-            response.raise_for_status()
-            html = await response.text()
-        if await set_english_language(session, page_url, html):
-            async with session.get(page_url) as response:
-                response.raise_for_status()
-                html = await response.text()
+    html = await load_page_with_browser(
+        f"https://masterwork.wiki/lu4-b-w-c/class/{class_slug}/all",
+        ".accordion-item",
+        timeout_ms=45_000,
+    )
 
     result = _parse_skills_page(html)
     with cache_file.open("w", encoding="utf-8") as file:

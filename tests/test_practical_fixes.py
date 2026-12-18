@@ -38,6 +38,7 @@ from app.services.wiki_skills import (
     _parse_skills_page,
     skill_level_for_profession,
 )
+from app.services.wiki_classes import FALLBACK_CLASSES
 from app.scheduler.jobs import get_due_prime
 
 
@@ -390,6 +391,17 @@ class ExperienceTests(unittest.TestCase):
 
 
 class WikiSkillsTests(unittest.TestCase):
+    def test_fallback_professions_cover_cached_skill_classes(self) -> None:
+        slugs = [
+            class_data["slug"]
+            for classes in FALLBACK_CLASSES.values()
+            for class_data in classes
+        ]
+
+        self.assertIn("24-silverranger", slugs)
+        self.assertIn("209-geomancer", slugs)
+        self.assertIn("13-necromancer", slugs)
+
     def test_parses_english_category_and_skill_from_class_page(self) -> None:
         html = """
         <div class="accordion-item">
