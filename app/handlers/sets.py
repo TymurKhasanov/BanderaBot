@@ -2,10 +2,11 @@ import logging
 from html import escape
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery
+from aiogram.types import BufferedInputFile, CallbackQuery
 
 from app.keyboards.sets import set_details_keyboard, sets_grades_keyboard, sets_list_keyboard
 from app.services.armor_sets import ArmorSet, get_armor_sets
+from app.services.set_image import set_image
 
 
 router = Router()
@@ -57,10 +58,11 @@ async def sets_list(callback: CallbackQuery) -> None:
         logger.exception("Failed to load armor set list")
         await callback.answer("❌ Could not load sets from Planner.", show_alert=True)
         return
-    await callback.message.edit_text(
-        f"🛡 <b>Grade {escape(grade)} sets</b> · {page + 1}/{pages}\n\nChoose a set:",
-        reply_markup=keyboard,
-    )
+    text = f"🛡 <b>Grade {escape(grade)} sets</b> · {page + 1}/{pages}\n\nChoose a set:"
+    if callback.message.photo:
+        await callback.message.answer(text, reply_markup=keyboard)
+    else:
+        await callback.message.edit_text(text, reply_markup=keyboard)
     await callback.answer()
 
 
@@ -84,8 +86,20 @@ async def set_selected(callback: CallbackQuery) -> None:
     if item is None:
         await callback.answer("Set not found.", show_alert=True)
         return
-    await callback.message.edit_text(
-        set_details_text(item),
-        reply_markup=set_details_keyboard(grade, page),
+    await callback.answer("Creating set image…")
+    keyboard = set_details_keyboard(grade, page)
+    try:
+        image = await set_image(item)
+    except Exception:
+        logger.exception("Failed to render armor set image for %s", set_id)
+        await callback.message.answer(
+            "❌ Could not create the set image.\n\n" + set_details_text(item),
+            reply_markup=keyboard,
+        )
+        return
+    await callback.message.answer_photo(
+        BufferedInputFile(image, filename="set.png"),
+        caption=f"🛡 {item['name']} · Grade {item['grade']}",
+        parse_mode=None,
+        reply_markup=keyboard,
     )
-    await callback.answer()

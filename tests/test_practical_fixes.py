@@ -30,6 +30,7 @@ from app.handlers.dcp import (
 from app.handlers.auctions import auction_detail, auction_list, auctions_callback, pool_keyboard
 from app.services.auction_image import _font, image_lots, render_pool_image
 from app.services.skill_image import render_skill_image
+from app.services.set_image import get_set_icon, render_set_image
 from app.handlers.skills import (
     category_selected,
     sets_skills_menu,
@@ -830,6 +831,30 @@ class ArmorSetTests(unittest.TestCase):
         self.assertEqual(keyboard.inline_keyboard[-2][0].callback_data, "sets:g:C:0")
         self.assertEqual(keyboard.inline_keyboard[-1][0].callback_data, "sets")
 
+    def test_set_image_includes_all_effects_and_wraps_long_lines(self) -> None:
+        item = parse_armor_sets(self.payload)[0]
+        item["effects"][0]["description"] += "\n" + "longword" * 100
+        icon = BytesIO()
+        Image.new("RGB", (64, 64), "red").save(icon, format="PNG")
+        from PIL import ImageDraw
+        original_text = ImageDraw.ImageDraw.text
+        drawn = []
+
+        def capture(draw, xy, text, *args, **kwargs):
+            drawn.append(text)
+            return original_text(draw, xy, text, *args, **kwargs)
+
+        with patch.object(ImageDraw.ImageDraw, "text", new=capture):
+            result = render_set_image(item, icon.getvalue())
+        with Image.open(BytesIO(result)) as image:
+            self.assertEqual(image.format, "PNG")
+            self.assertLessEqual(sum(image.size), 10000)
+        self.assertIn("DEX +2", drawn)
+        self.assertIn("P. Def. +6%.", drawn)
+        self.assertIn("Shield", drawn)
+        self.assertIn("Max HP +200.", drawn)
+        self.assertIn("longword" * 100, "".join(drawn))
+
 
 class ArmorSetCallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_main_menu_opens_both_sections_and_skills_remains_available(self) -> None:
@@ -860,15 +885,44 @@ class ArmorSetCallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_set_detail_and_back_to_same_page(self) -> None:
         item = {"id": "13", "name": "Chain Mail", "grade": "C",
                 "effects": [{"name": "Shield", "description": "Max HP +200."}]}
-        message = SimpleNamespace(edit_text=AsyncMock())
+        message = SimpleNamespace(answer_photo=AsyncMock(), answer=AsyncMock(), photo=None)
         callback = SimpleNamespace(data="sets:s:C:1:13", message=message, answer=AsyncMock())
-        with patch("app.handlers.sets.get_armor_sets", new=AsyncMock(return_value=[item])):
+        with patch("app.handlers.sets.get_armor_sets", new=AsyncMock(return_value=[item])), \
+             patch("app.handlers.sets.set_image", new=AsyncMock(return_value=b"png")):
             await set_selected(callback)
-        text = message.edit_text.await_args.args[0]
-        keyboard = message.edit_text.await_args.kwargs["reply_markup"]
-        self.assertIn("Max HP +200.", text)
+        keyboard = message.answer_photo.await_args.kwargs["reply_markup"]
         self.assertEqual(keyboard.inline_keyboard[0][0].callback_data, "sets:g:C:1")
         callback.answer.assert_awaited_once()
+
+    async def test_back_from_photo_sends_set_list(self) -> None:
+        item = {"id": "13", "name": "Chain Mail", "grade": "C",
+                "effects": [{"name": "Shield", "description": "Max HP +200."}]}
+        message = SimpleNamespace(photo=[object()], answer=AsyncMock(), edit_text=AsyncMock())
+        callback = SimpleNamespace(data="sets:g:C:0", message=message, answer=AsyncMock())
+        with patch("app.handlers.sets.get_armor_sets", new=AsyncMock(return_value=[item])):
+            await sets_list(callback)
+        message.answer.assert_awaited_once()
+        message.edit_text.assert_not_awaited()
+
+    async def test_image_failure_reports_error_and_keeps_text(self) -> None:
+        item = {"id": "13", "name": "Chain Mail", "grade": "C",
+                "effects": [{"name": "Shield", "description": "Max HP +200."}]}
+        message = SimpleNamespace(answer=AsyncMock(), answer_photo=AsyncMock())
+        callback = SimpleNamespace(data="sets:s:C:0:13", message=message, answer=AsyncMock())
+        with patch("app.handlers.sets.get_armor_sets", new=AsyncMock(return_value=[item])), \
+             patch("app.handlers.sets.set_image", new=AsyncMock(side_effect=RuntimeError())), \
+             self.assertLogs("banderabot", level="ERROR"):
+            await set_selected(callback)
+        text = message.answer.await_args.args[0]
+        self.assertIn("Could not create", text)
+        self.assertIn("Max HP +200.", text)
+        message.answer_photo.assert_not_awaited()
+
+    async def test_invalid_icon_is_rejected(self) -> None:
+        item = {"id": "13", "name": "Chain Mail", "grade": "C", "icon": "../other",
+                "effects": [{"name": "Shield", "description": "Max HP +200."}]}
+        with self.assertRaises(ValueError):
+            await get_set_icon(item)
 
     async def test_unavailable_catalog_is_reported(self) -> None:
         message = SimpleNamespace(edit_text=AsyncMock())

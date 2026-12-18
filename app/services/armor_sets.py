@@ -1,6 +1,6 @@
 import asyncio
 import time
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 import aiohttp
 
@@ -19,6 +19,7 @@ class ArmorSet(TypedDict):
     name: str
     grade: str
     effects: list[SetEffect]
+    icon: NotRequired[str]
 
 
 _cached_sets: list[ArmorSet] | None = None
@@ -70,7 +71,13 @@ def parse_armor_sets(data: Any) -> list[ArmorSet]:
                 raise ValueError("Armor set effect has no name or description")
             effects.append({"name": effect_name, "description": description})
         seen.add(set_id)
-        result.append({"id": set_id, "name": name, "grade": grade, "effects": effects})
+        item: ArmorSet = {"id": set_id, "name": name, "grade": grade, "effects": effects}
+        icon = row.get("icon")
+        if icon is not None:
+            if not isinstance(icon, str):
+                raise ValueError("Invalid armor set icon")
+            item["icon"] = icon
+        result.append(item)
     return result
 
 
