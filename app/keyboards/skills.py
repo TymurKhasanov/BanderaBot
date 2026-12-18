@@ -175,6 +175,44 @@ def skill_keyboard(
     )
 
 
+def skill_image_keyboard(
+    skill: dict[str, str],
+    race: str,
+    source_class_slug: str,
+    skill_type: str,
+    category: str,
+    page: int,
+    pages: int,
+) -> InlineKeyboardMarkup:
+    skill_id = skill["slug"].split("-", 1)[0]
+    keyboard = []
+    navigation = []
+    for label, target in (("⬅️", page - 1), ("➡️", page + 1)):
+        if 0 <= target < pages:
+            data = f"skimage:{race}:{source_class_slug}:{skill_id}:{target}"
+            if len(data.encode("utf-8")) > 64:
+                raise ValueError("Telegram callback_data exceeds 64 bytes")
+            navigation.append(InlineKeyboardButton(text=label, callback_data=data))
+    if navigation:
+        keyboard.append(navigation)
+    keyboard.extend([
+        [InlineKeyboardButton(
+            text="🧝 Professions and learning levels",
+            callback_data=f"skprofs:{race}:{source_class_slug}:{skill_id}",
+        )],
+        [InlineKeyboardButton(text="🌐 Open Wiki", url=skill["url"])],
+        [InlineKeyboardButton(
+            text="⬅️ Back to skills",
+            callback_data=f"cat:{race}:{source_class_slug}:{skill_type}:{category}",
+        )],
+    ])
+    for row in keyboard:
+        for button in row:
+            if button.callback_data and len(button.callback_data.encode("utf-8")) > 64:
+                raise ValueError("Telegram callback_data exceeds 64 bytes")
+    return InlineKeyboardMarkup(inline_keyboard=keyboard)
+
+
 def skill_professions_keyboard(
     levels: list[SkillLevel],
     skill: dict[str, str],
@@ -331,7 +369,10 @@ def skill_profession_levels_keyboard(
             [
                 InlineKeyboardButton(
                     text="⬅️ Back to professions",
-                    callback_data=f"skill:{race}:{source_class_slug}:{skill['slug']}",
+                    callback_data=(
+                        f"skprofs:{race}:{source_class_slug}:"
+                        f"{skill['slug'].split('-', 1)[0]}"
+                    ),
                 )
             ],
             [

@@ -2,12 +2,13 @@ import logging
 from html import escape
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, InputMediaPhoto, Message
 
 from app.keyboards.skills import (
     categories_keyboard,
     professions_keyboard,
     races_keyboard,
+    skill_image_keyboard,
     skill_keyboard,
     skill_level_keyboard,
     skill_professions_keyboard,
@@ -15,6 +16,7 @@ from app.keyboards.skills import (
     skill_types_keyboard,
     skills_keyboard,
 )
+from app.services.skill_image import skill_image
 from app.services.wiki_classes import get_classes
 from app.services.wiki_skills import (
     get_skill_progression,
@@ -172,15 +174,12 @@ async def category_selected(callback: CallbackQuery):
         await callback.answer("❌ Could not load skills.", show_alert=True)
         return
 
-    await callback.message.edit_text(
-        f"📚 <b>{escape(category)}</b>\n\nChoose a skill:",
-        reply_markup=skills_keyboard(
-            skills.get(category, []),
-            race,
-            class_slug,
-            skill_type,
-        ),
-    )
+    text = f"📚 <b>{escape(category)}</b>\n\nChoose a skill:"
+    keyboard = skills_keyboard(skills.get(category, []), race, class_slug, skill_type)
+    if callback.message.photo:
+        await callback.message.answer(text, reply_markup=keyboard)
+    else:
+        await callback.message.edit_text(text, reply_markup=keyboard)
 
     await callback.answer()
 
@@ -209,16 +208,12 @@ async def _show_skill_professions(
         progression = await get_skill_progression(skill["url"])
     except Exception:
         logger.exception("Failed to retrieve skill levels for %s", skill["slug"])
-        await message.edit_text(
-            "❌ Could not load skill levels from Wiki.",
-            reply_markup=skill_keyboard(
-                skill,
-                race,
-                class_slug,
-                skill_type,
-                category,
-            ),
-        )
+        text = "❌ Could not load skill levels from Wiki."
+        keyboard = skill_keyboard(skill, race, class_slug, skill_type, category)
+        if message.photo:
+            await message.answer(text, reply_markup=keyboard)
+        else:
+            await message.edit_text(text, reply_markup=keyboard)
         return
 
     has_requirements = any(
@@ -233,18 +228,44 @@ async def _show_skill_professions(
             "Wiki does not list professions or learning levels for this skill."
         )
     )
-    await message.edit_text(
-        text,
-        reply_markup=skill_professions_keyboard(
-            progression["levels"],
-            skill,
-            race,
-            class_slug,
-            skill_type,
-            category,
-            page,
-        ),
+    keyboard = skill_professions_keyboard(
+        progression["levels"],
+        skill,
+        race,
+        class_slug,
+        skill_type,
+        category,
+        page,
     )
+    if message.photo:
+        await message.answer(text, reply_markup=keyboard)
+    else:
+        await message.edit_text(text, reply_markup=keyboard)
+
+
+async def _show_skill_image(
+    message: Message,
+    race: str,
+    class_slug: str,
+    skill: dict[str, str],
+    category: str,
+    page: int,
+) -> None:
+    image, page, pages = await skill_image(skill["url"], page)
+    keyboard = skill_image_keyboard(
+        skill, race, class_slug,
+        "active" if category in ACTIVE_CATEGORIES else "passive",
+        category, page, pages,
+    )
+    photo = BufferedInputFile(image, filename="skill.png")
+    caption = f"⚔️ {skill['name']} · {page + 1}/{pages}"
+    if message.photo:
+        await message.edit_media(
+            InputMediaPhoto(media=photo, caption=caption, parse_mode=None),
+            reply_markup=keyboard,
+        )
+    else:
+        await message.answer_photo(photo, caption=caption, parse_mode=None, reply_markup=keyboard)
 
 
 async def _show_skill_profession_levels(
@@ -345,13 +366,63 @@ async def skill_selected(callback: CallbackQuery):
         return
 
     await callback.answer("Loading skill levels from Wiki…")
-    await _show_skill_professions(
-        callback.message,
-        race,
-        class_slug,
-        skill,
-        category,
-    )
+    try:
+        await _show_skill_image(callback.message, race, class_slug, skill, category, 0)
+    except Exception:
+        logger.exception("Failed to render skill image for %s", skill_slug)
+        await callback.message.answer(
+            "❌ Could not create the skill image from Wiki.",
+            reply_markup=skill_image_keyboard(
+                skill, race, class_slug,
+                "active" if category in ACTIVE_CATEGORIES else "passive",
+                category, 0, 1,
+            ),
+        )
+
+
+@router.callback_query(F.data.startswith("skimage:"))
+async def skill_image_selected(callback: CallbackQuery):
+    if callback.message is None or not callback.data:
+        await callback.answer("Message unavailable.", show_alert=True)
+        return
+    _, race, class_slug, skill_id, page_text = callback.data.split(":", 4)
+    if race not in RACE_TITLES or not page_text.isdigit():
+        await callback.answer("Invalid page.", show_alert=True)
+        return
+    await callback.answer()
+    try:
+        skills = await get_skills(class_slug)
+        skill, category = _find_skill(skills, skill_id)
+        if skill is None or category is None:
+            await callback.message.answer("Skill not found.")
+            return
+        await _show_skill_image(callback.message, race, class_slug, skill, category, int(page_text))
+    except Exception:
+        logger.exception("Failed to display skill image for %s", skill_id)
+        await callback.message.answer("❌ Could not create the skill image from Wiki.")
+
+
+@router.callback_query(F.data.startswith("skprofs:"))
+async def skill_professions_selected(callback: CallbackQuery):
+    if callback.message is None or not callback.data:
+        await callback.answer("Message unavailable.", show_alert=True)
+        return
+    _, race, class_slug, skill_id = callback.data.split(":", 3)
+    if race not in RACE_TITLES:
+        await callback.answer("Invalid race.", show_alert=True)
+        return
+    try:
+        skills = await get_skills(class_slug)
+    except Exception:
+        logger.exception("Failed to retrieve skills for %s", class_slug)
+        await callback.answer("❌ Could not load skill.", show_alert=True)
+        return
+    skill, category = _find_skill(skills, skill_id)
+    if skill is None or category is None:
+        await callback.answer("Skill not found.", show_alert=True)
+        return
+    await callback.answer("Loading skill levels from Wiki…")
+    await _show_skill_professions(callback.message, race, class_slug, skill, category)
 
 
 @router.callback_query(F.data.startswith("sklevels:"))

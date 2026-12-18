@@ -14,6 +14,7 @@ from PIL import Image
 
 from app.keyboards.dcp_rosters import rosters_keyboard
 from app.keyboards.skills import (
+    skill_image_keyboard,
     skill_profession_levels_keyboard,
     skill_professions_keyboard,
 )
@@ -24,6 +25,12 @@ from app.handlers.dcp import (
 )
 from app.handlers.auctions import auction_detail, auction_list, auctions_callback, pool_keyboard
 from app.services.auction_image import _font, image_lots, render_pool_image
+from app.services.skill_image import render_skill_image
+from app.handlers.skills import (
+    category_selected,
+    skill_image_selected,
+    skill_selected,
+)
 from app.services.prime import parse_prime_schedule
 from app.services.experience import (
     calculate_remaining_exp,
@@ -664,6 +671,86 @@ class WikiSkillsTests(unittest.TestCase):
             button.callback_data,
             "sklv:elf:16-silverranger:1011:28:68:0",
         )
+
+
+class SkillImageTests(unittest.TestCase):
+    def test_long_progression_is_paginated_without_losing_text(self) -> None:
+        icon = BytesIO()
+        Image.new("RGB", (64, 64), "red").save(icon, format="PNG")
+        levels = [
+            (number, f"LEVEL{number} " + "effect " * 400, f"https://example.com/{number}")
+            for number in range(1, 5)
+        ]
+        from PIL import ImageDraw
+        original_text = ImageDraw.ImageDraw.text
+        rendered_text = []
+
+        def capture(draw, xy, text, *args, **kwargs):
+            rendered_text.append(text)
+            return original_text(draw, xy, text, *args, **kwargs)
+
+        with patch.object(ImageDraw.ImageDraw, "text", new=capture):
+            data, page, pages = render_skill_image("Heal", levels, icon.getvalue(), 0)
+            self.assertGreater(pages, 1)
+            for index in range(1, pages):
+                data, page, total = render_skill_image("Heal", levels, icon.getvalue(), index)
+                self.assertEqual((page, total), (index, pages))
+                with Image.open(BytesIO(data)) as image:
+                    self.assertLessEqual(image.height, 1800)
+        for number in range(1, 5):
+            self.assertTrue(any(f"LEVEL{number}" in text for text in rendered_text))
+        self.assertEqual(sum(text.count("effect") for text in rendered_text), 1600)
+
+    def test_image_navigation_and_profession_button(self) -> None:
+        skill = {"slug": "1011-heal", "url": "https://mw2.wiki/skill/1011-heal/1"}
+        keyboard = skill_image_keyboard(skill, "elf", "24-silverranger", "active", "Magical", 1, 3)
+        self.assertEqual(
+            [button.callback_data for button in keyboard.inline_keyboard[0]],
+            ["skimage:elf:24-silverranger:1011:0", "skimage:elf:24-silverranger:1011:2"],
+        )
+        self.assertEqual(keyboard.inline_keyboard[1][0].callback_data,
+                         "skprofs:elf:24-silverranger:1011")
+
+
+class SkillImageCallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_selection_sends_image_and_page_edits_photo(self) -> None:
+        skill = {"name": "Heal", "slug": "1011-heal", "level": "Lv. 1",
+                 "description": "Heal", "url": "https://mw2.wiki/skill/1011-heal/1"}
+        message = SimpleNamespace(photo=None, answer_photo=AsyncMock(), edit_media=AsyncMock(),
+                                  answer=AsyncMock())
+        callback = SimpleNamespace(data="skill:elf:24-silverranger:1011-heal",
+                                   message=message, answer=AsyncMock())
+        with patch("app.handlers.skills.get_skills", new=AsyncMock(return_value={"Magical": [skill]})), \
+             patch("app.handlers.skills.skill_image", new=AsyncMock(return_value=(b"png", 0, 2))):
+            await skill_selected(callback)
+            message.answer_photo.assert_awaited_once()
+            message.photo = [object()]
+            callback.data = "skimage:elf:24-silverranger:1011:1"
+            await skill_image_selected(callback)
+            message.edit_media.assert_awaited_once()
+
+    async def test_image_failure_preserves_profession_navigation(self) -> None:
+        skill = {"name": "Heal", "slug": "1011-heal", "level": "Lv. 1",
+                 "description": "Heal", "url": "https://mw2.wiki/skill/1011-heal/1"}
+        message = SimpleNamespace(photo=None, answer=AsyncMock())
+        callback = SimpleNamespace(data="skill:elf:24-silverranger:1011-heal",
+                                   message=message, answer=AsyncMock())
+        with patch("app.handlers.skills.get_skills", new=AsyncMock(return_value={"Magical": [skill]})), \
+             patch("app.handlers.skills.skill_image", new=AsyncMock(side_effect=RuntimeError("unavailable"))), \
+             self.assertLogs("banderabot", level="ERROR"):
+            await skill_selected(callback)
+        keyboard = message.answer.await_args.kwargs["reply_markup"]
+        self.assertEqual(keyboard.inline_keyboard[0][0].callback_data,
+                         "skprofs:elf:24-silverranger:1011")
+
+    async def test_back_to_skills_from_photo_sends_text(self) -> None:
+        message = SimpleNamespace(photo=[object()], answer=AsyncMock(), edit_text=AsyncMock())
+        callback = SimpleNamespace(data="cat:elf:24-silverranger:active:Magical",
+                                   message=message, answer=AsyncMock())
+        with patch("app.handlers.skills.get_skills", new=AsyncMock(return_value={"Magical": []})):
+            await category_selected(callback)
+        message.answer.assert_awaited_once()
+        message.edit_text.assert_not_awaited()
 
 
 if __name__ == "__main__":
